@@ -21,6 +21,8 @@ Item {
   // The file is there but doesn't parse. Nothing is saved over it until it does.
   property bool configBroken: false
   property var marks: ({})
+  // host -> true for machines folded in the panel; "" is this one.
+  property var folded: ({})
   property var listing: ({ machines: [], error: "", me: "", hostname: "", users: [], tailscale: null })
   property string listText: ""
   property bool listed: false
@@ -127,8 +129,18 @@ Item {
 
   function setMarks(value) {
     marks = value
-    stateFile.setText(JSON.stringify({ marks: value }) + "\n")
+    saveState()
   }
+
+  function setFolded(host, on) {
+    var next = Model.copy(folded)
+    if (on) next[host] = true
+    else delete next[host]
+    folded = next
+    saveState()
+  }
+
+  function saveState() { stateFile.setText(JSON.stringify({ marks: marks, folded: folded }) + "\n") }
 
   function setConfig(value) {
     if (configBroken) { say("configBroken"); return }
@@ -168,7 +180,11 @@ Item {
     path: root.stateDir + "/state.json"
     blockLoading: true
     printErrors: false
-    onLoaded: root.marks = Model.parseMarks(text())
+    onLoaded: {
+      var state = Model.parseState(text())
+      root.marks = state.marks
+      root.folded = state.folded
+    }
   }
 
   Process {

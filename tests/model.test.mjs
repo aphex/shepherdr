@@ -22,10 +22,34 @@ const laptopBack = l => { l.tailscale[2].online = true; return l }
 const show = p => plain({ on: p.on.map(m => m.label), off: p.off.map(m => m.label), marks: p.marks })
 
 test("users of one machine sit under it, with this machine first", () => {
-  const items = M.buildItems(build(), LIST(), null, config, "")
+  const items = M.buildItems(build(), LIST(), null, {}, "")
   assert.deepEqual(plain(items.map(i => i.key).slice(0, 8)), ["g:", "local", "m:pat@localhost", "g:build-pc",
     "m:me@build-pc", "m:sam@build-pc", "m:me@tower-pc", "m:" + LAPTOP])
   assert.deepEqual(plain([items[0].title, items[2].name, items[3].title, items[6].name]), ["desk", "pat", "build", "tower/me"])
+})
+
+test("a folded machine is one line that still tells you what matters", () => {
+  const probes = { "id-desk/pat": { ok: true, version: "0.9.1", agents: { blocked: 1 } }, "id-build/me": { ok: true, version: "0.9.5", agents: { working: 2 } } }
+  const list = LIST(); list.machines[2].enabled = false
+  const items = M.buildItems(build({ list, probes }), list, null, { "": true, "build-pc": true }, "0.9.5")
+  assert.deepEqual(plain(items.map(i => i.key)), ["g:", "g:build-pc", "m:me@tower-pc", "m:" + LAPTOP])
+  assert.deepEqual(plain(items[0].summary), { on: 2, total: 2, blocked: 1, working: 0, behind: true })
+  assert.deepEqual(plain(items[1].summary), { on: 1, total: 2, blocked: 0, working: 2, behind: false })
+})
+
+test("Everything is whatever machines there are, and only in the presets", () => {
+  assert.ok(!M.buildItems(build(), LIST(), null, {}, "").some(i => i.type === "preset"))
+  const list = LIST(); list.machines.push(saved("new", "me@new"))
+  assert.deepEqual([M.buildPresets(build(), config)[0].count, M.buildPresets(build({ list }), config)[0].count], [5, 6])
+})
+
+test("a search is a flat list of full names, headers left out", () => {
+  const find = q => plain(M.searchItems(M.buildItems(build(), LIST(), null, {}, ""), q).map(i => i.name))
+  assert.deepEqual(find("build"), ["build/me", "build/sam"])
+  assert.deepEqual(find("DESK"), ["desk/me", "desk/pat"])
+  assert.deepEqual(find("sam bui"), ["build/sam"])
+  assert.deepEqual(find("tower-pc"), ["tower/me"], "by host too")
+  assert.deepEqual(find("zzz"), [])
 })
 
 test("targets are read however ssh allows them", () => {
@@ -90,7 +114,7 @@ test("presets save what's on, replace by name, and show which one matches", () =
   assert.equal(cfg.presets[0].machines.length, 5, "an away laptop still counts")
   cfg = M.savePreset(cfg, "work", build({ list }))
   assert.deepEqual(plain(cfg.presets.map(p => [p.name, p.machines.length])), [["work", 4]])
-  const row = M.buildItems(build({ list }), list, null, cfg, "").find(i => i.name === "work")
+  const row = M.buildPresets(build({ list }), cfg).find(i => i.name === "work")
   assert.deepEqual([row.active, row.number], [true, 1])
   assert.equal(M.renamePreset(cfg, "work", "day").presets[0].name, "day")
   assert.equal(M.removePreset(cfg, "work").presets.length, 0)
@@ -100,7 +124,8 @@ test("a broken config is reported, an odd one is tidied", () => {
   assert.equal(M.parseConfig("{oops"), null)
   const got = plain(M.parseConfig('{"laptops":{"a":true,"b":1},"presets":[{"name":"x","machines":["k",3]},7],"extra":1}'))
   assert.deepEqual(got, { version: 1, laptops: { a: true }, presets: [{ name: "x", machines: ["k"] }], extra: 1 })
-  assert.deepEqual(plain(M.parseMarks('{"marks":{"a":"away","b":"<b>"}}')), { a: "away" })
+  assert.deepEqual(plain(M.parseState('{"marks":{"a":"away","b":"<b>"},"folded":{"":true,"x":1}}')), { marks: { a: "away" }, folded: { "": true } })
+  assert.deepEqual(plain(M.parseState("nope")), { marks: {}, folded: {} })
 })
 
 test("suggestions leave out what's saved and phones, and follow a typed user", () => {

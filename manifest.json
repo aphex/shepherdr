@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "aphex.shepherdr",
   "name": "Shepherdr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "aphex",
   "license": "MIT",
   "description": "Pause, wake, add and update the machines in your herdr sidebar.",

@@ -35,11 +35,14 @@ function parseConfig(source) {
   return config
 }
 
-function parseMarks(source) {
-  var raw, marks = {}
-  try { raw = dict(dict(JSON.parse(source)).marks) } catch (e) { return marks }
-  for (var key in raw) if (raw[key] === "away" || raw[key] === "held") marks[key] = raw[key]
-  return marks
+// The marks, and which machines are folded in the panel.
+function parseState(source) {
+  var raw = {}, state = { marks: {}, folded: {} }
+  try { raw = dict(JSON.parse(source)) } catch (e) {}
+  var marks = dict(raw.marks), folded = dict(raw.folded)
+  for (var key in marks) if (marks[key] === "away" || marks[key] === "held") state.marks[key] = marks[key]
+  for (var host in folded) if (folded[host] === true) state.folded[host] = true
+  return state
 }
 
 // --------------------------------------------------------------- machines
@@ -225,23 +228,56 @@ function groupMachines(machines, hostname) {
 
 function sameSet(a, b) { return a.length === b.length && a.every(function(k) { return b.indexOf(k) !== -1 }) }
 
-function buildItems(machines, listing, localProbe, config, newest) {
+// What a folded header says for the users inside it, so an agent waiting on
+// you or an update isn't hidden along with them.
+function summarize(members, here, localProbe, newest) {
+  var probes = members.filter(function(m) { return m.enabled }).map(function(m) { return m.probe }).concat(here ? [localProbe] : [])
+  function sum(status) { return probes.reduce(function(n, p) { return n + (p && p.ok && p.agents[status] || 0) }, 0) }
+  return { on: members.filter(function(m) { return m.enabled }).length + (here ? 1 : 0), total: members.length + (here ? 1 : 0),
+    blocked: sum("blocked"), working: sum("working"), behind: probes.some(function(p) { return isBehind(p, newest) }) }
+}
+
+function buildItems(machines, listing, localProbe, folded, newest) {
   var items = []
   groupMachines(machines, listing.hostname).forEach(function(group) {
     var here = group.host === "", many = here ? group.members.length > 0 : group.members.length > 1
-    if (many) items.push({ type: "header", key: "g:" + group.host, title: group.title, members: group.members,
-      on: group.members.some(function(m) { return m.enabled }) })
-    if (here) items.push({ type: "local", key: "local", name: many ? listing.me : group.title + "/" + listing.me, nested: many,
+    if (many) items.push({ type: "header", key: "g:" + group.host, title: group.title, members: group.members, host: group.host,
+      folded: has(folded, group.host), summary: summarize(group.members, here, localProbe, newest), on: group.members.some(function(m) { return m.enabled }) })
+    if (many && has(folded, group.host)) return
+    if (here) items.push({ type: "local", key: "local", name: many ? listing.me : group.title + "/" + listing.me, nested: many, parent: "g:",
       probe: localProbe, behind: isBehind(localProbe, newest) })
     group.members.forEach(function(m) {
       var name = many && m.label === group.title + "/" + m.user ? m.user : m.label
-      items.push({ type: "machine", key: "m:" + m.key, name: name, nested: many, machine: m, behind: isBehind(m.probe, newest) })
+      items.push({ type: "machine", key: "m:" + m.key, name: name, nested: many, parent: "g:" + group.host, machine: m, behind: isBehind(m.probe, newest) })
     })
   })
-  if (!machines.length) return items
-  var known = machines.map(function(m) { return m.key })
+  return items
+}
+
+// Every word has to be somewhere in it.
+function matches(query, parts) {
+  var hay = parts.join(" ").toLowerCase()
+  return query.toLowerCase().split(/\s+/).every(function(word) { return hay.indexOf(word) !== -1 })
+}
+
+// What a search finds, as one flat list with full names: no headers, whose
+// switch would reach users the search left out, and nothing hidden by a fold.
+function searchItems(items, query) {
+  var title = ""
+  return items.filter(function(item) {
+    if (item.type === "header") { title = item.title; return false }
+    var m = item.machine
+    if (item.nested) item.name = m ? m.label : title + "/" + item.name
+    item.nested = false
+    return matches(query, [item.name, m ? m.target : ""])
+  })
+}
+
+// Everything is whatever machines there are now, so it never needs saving again.
+function buildPresets(machines, config) {
+  if (!machines.length) return []
+  var items = [], known = machines.map(function(m) { return m.key })
   var wanted = machines.filter(wantsOn).map(function(m) { return m.key })
-  items.push({ type: "section", key: "presets" })
   items.push({ type: "preset", key: "p:", name: "", number: 0, keys: known, count: known.length, active: sameSet(known, wanted) })
   config.presets.forEach(function(p, i) {
     var keys = p.machines.filter(function(k) { return known.indexOf(k) !== -1 })

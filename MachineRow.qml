@@ -16,7 +16,6 @@ CursorSurface {
   readonly property var probe: kind === "local" ? item.probe : (machine ? machine.probe : null)
   readonly property var strings: panel.strings
   readonly property bool armed: panel.armedKey === item.key
-  readonly property bool selectable: kind !== "section"
   readonly property bool on: kind === "header" ? item.on : (machine ? machine.enabled : kind === "local")
   readonly property bool unreachable: machine !== null && on && (machine.online === false || (probe !== null && !probe.ok))
 
@@ -31,17 +30,23 @@ CursorSurface {
     return parts.join("  ·  ")
   }
 
-  hasCursor: selectable && panel.cursorKey === item.key
+  function foldedText(summary) {
+    var parts = [strings.t("header.on").arg(number(summary.on)).arg(number(summary.total))]
+    if (summary.blocked) parts.push(strings.tn("agents.blocked", summary.blocked).arg(number(summary.blocked)))
+    if (summary.working) parts.push(strings.tn("agents.working", summary.working).arg(number(summary.working)))
+    return parts.join("  ·  ")
+  }
+
+  hasCursor: panel.cursorKey === item.key
   foreground: panel.foreground
-  implicitHeight: Math.max(Style.space(22), name.implicitHeight) + (kind === "header" || kind === "section" ? Style.space(12) : Style.space(8))
+  implicitHeight: Math.max(Style.space(22), name.implicitHeight) + (kind === "header" ? Style.space(12) : Style.space(8))
 
   MouseArea {
     anchors.fill: parent
-    enabled: root.selectable
     hoverEnabled: true
     cursorShape: root.kind === "local" ? Qt.ArrowCursor : Qt.PointingHandCursor
     onPositionChanged: root.panel.setCursor(root.item.key)
-    onClicked: { root.panel.setCursor(root.item.key); root.panel.activate(root.item) }
+    onClicked: { root.panel.setCursor(root.item.key); if (root.kind === "header") root.panel.fold(root.item); else root.panel.activate(root.item) }
   }
 
   Item {
@@ -69,16 +74,25 @@ CursorSurface {
     }
 
     Label {
+      id: chevron
+      visible: root.kind === "header"
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(16)
+      text: root.item.folded ? (Commons.I18n.rightToLeft ? "󰅁" : "󰅂") : "󰅀"
+      color: root.panel.dim
+    }
+
+    Label {
       id: name
-      anchors.left: dot.visible ? dot.right : parent.left
+      anchors.left: dot.visible ? dot.right : (chevron.visible ? chevron.right : parent.left)
       anchors.leftMargin: dot.visible ? Style.space(8) : 0
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(implicitWidth, trailing.x - x - Style.space(8))
       text: root.kind === "header" ? root.item.title
-        : (root.kind === "section" ? root.strings.t("section.presets")
-          : (root.kind === "preset" && !root.item.name ? root.strings.t("preset.everything") : root.item.name))
-      color: root.kind === "section" || (root.machine && !root.on) ? root.panel.dim : root.foreground
-      font.bold: root.kind === "header" || root.kind === "section"
+        : (root.kind === "preset" && !root.item.name ? root.strings.t("preset.everything") : root.item.name)
+      color: root.machine && !root.on ? root.panel.dim : root.foreground
+      font.bold: root.kind === "header"
     }
 
     Label {
@@ -92,6 +106,7 @@ CursorSurface {
       color: {
         if (root.armed) return Commons.Color.urgent
         if (root.unreachable) return Commons.Color.warning
+        if (root.kind === "header") return root.item.folded && root.item.summary.blocked ? Commons.Color.accent : root.panel.faint
         return root.probe && root.probe.agents && root.probe.agents.blocked ? Commons.Color.accent : root.panel.faint
       }
       text: {
@@ -101,6 +116,7 @@ CursorSurface {
         if (root.kind === "preset") return root.strings.tn("preset.count", root.item.count).arg(root.number(root.item.count))
         if (root.kind === "suggest") return root.item.online === null ? "" : root.strings.t(root.item.online ? "suggest.online" : "suggest.offline")
         if (root.kind === "local") return root.strings.t("local") + (root.probe && root.probe.ok ? "  ·  " + root.agentText(root.probe) : "")
+        if (root.kind === "header") return root.item.folded ? root.foldedText(root.item.summary) : ""
         if (!root.machine) return ""
         if (root.machine.pending) return root.strings.t(root.on ? "status.waking" : "status.pausing")
         if (!root.on) return root.strings.t(root.machine.mark === "away" ? "status.away" : "status.paused")
@@ -151,6 +167,13 @@ CursorSurface {
         color: root.panel.faint
       }
 
+      Label {
+        visible: root.kind === "header" && root.item.folded && root.item.summary.behind
+        anchors.verticalCenter: parent.verticalCenter
+        text: "󰁠"
+        color: Commons.Color.warning
+      }
+
       // Its herdr version, and an update when another machine has a newer one.
       Label {
         visible: !!root.probe && root.probe.ok
@@ -185,14 +208,45 @@ CursorSurface {
         color: root.panel.faint
       }
 
-      ToggleSwitch {
+      Switch {
         visible: root.kind === "machine" || root.kind === "header"
         anchors.verticalCenter: parent.verticalCenter
-        trackHeight: Style.space(16)
         checked: root.on
-        interactive: false
-        foreground: root.foreground
+        tint: root.unreachable ? Commons.Color.warning : Commons.Color.accent
+
+        // Clicking a header folds it, so its switch has to take its own click.
+        MouseArea {
+          anchors.fill: parent
+          anchors.margins: -Style.space(4)
+          enabled: root.kind === "header"
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { root.panel.setCursor(root.item.key); root.panel.activate(root.item) }
+        }
       }
+    }
+  }
+
+  // The kit's switch, but filled with color when on.
+  component Switch: BorderSurface {
+    id: track
+    property bool checked: false
+    property color tint: Commons.Color.accent
+    readonly property int inset: Math.ceil(Math.max(borderTop, 1)) + 1
+    implicitHeight: Style.space(16)
+    implicitWidth: Math.round(implicitHeight * 1.9)
+    radius: Style.cornerRadius > 0 ? height / 2 : 0
+    color: checked ? tint : Style.normalFillFor(root.foreground, tint)
+    borderSpec: checked ? Border.none() : Border.controlSpec("normal", root.foreground, tint)
+    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+    Rectangle {
+      width: height
+      height: track.height - track.inset * 2
+      radius: Style.cornerRadius > 0 ? height / 2 : 0
+      x: track.checked !== track.LayoutMirroring.enabled ? track.width - width - track.inset : track.inset
+      y: track.inset
+      color: track.checked ? Commons.Color.popups.background : Qt.darker(root.foreground, 1.25)
+      Behavior on x { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
     }
   }
 
