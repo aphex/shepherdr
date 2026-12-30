@@ -149,6 +149,23 @@ real=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
 installed() { "$bin" --version | awk '{print $2; exit}'; }
 serving() { "$bin" --session "$session" status server 2>/dev/null | awk '$1 == "version:" {print $2}'; }
 older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+# Only root can have put it there, and only root can swap it: the file and every
+# folder above it are root's, with no one else allowed to write.
+trusted() (
+  PATH=/usr/bin:/bin
+  path=$1
+  case $path in /*) ;; *) exit 1 ;; esac
+  [ -f "$path" ] || exit 1
+  while :; do
+    facts=$(stat -c '%u %a' -- "$path" 2>/dev/null) || exit 1
+    [ "${facts%% *}" = 0 ] || exit 1
+    [ $(( 0${facts##* } & 022 )) -eq 0 ] || exit 1
+    [ "$path" = / ] && exit 0
+    path=$(dirname -- "$path")
+  done
+)
+# sudo itself comes from the system, whatever else is on the PATH.
+as_root() ( PATH=/usr/bin:/bin:/usr/sbin:/sbin; sudo "$@" )
 ask() { printf '%s [y/N] ' "$1"; read -r reply; [ "$reply" = y ] || [ "$reply" = Y ]; }
 
 echo "herdr $(installed) is installed at $bin; the server is running $(serving)."
@@ -156,7 +173,7 @@ if older "$(installed)" "$wanted"; then
   if command -v pacman >/dev/null && pacman -Qqo "$real" >/dev/null 2>&1; then
     echo "It came from pacman, so it updates along with the rest of the system."
     if command -v omarchy >/dev/null; then ask "Run omarchy update now?" && omarchy update
-    else ask "Run sudo pacman -Syu now?" && sudo pacman -Syu; fi
+    else ask "Run sudo pacman -Syu now?" && as_root pacman -Syu; fi
   else
     case $real in
       /nix/*|*/Cellar/*|*/mise/*) echo "It came from a package manager. Update it with that, then come back."; exit 1 ;;
@@ -164,7 +181,14 @@ if older "$(installed)" "$wanted"; then
     echo "Running panes and agents are handed to the new version. herdr calls that experimental."
     ask "Update herdr?" || exit 0
     if [ -w "$real" ] && [ -w "$(dirname "$real")" ]; then "$bin" update --handoff
-    else echo "Everyone on this machine shares this copy, so it needs sudo."; sudo "$bin" update; fi || exit 1
+    elif trusted "$real"; then
+      echo "Everyone on this machine shares this copy, so it needs sudo."
+      as_root "$real" update
+    else
+      echo "Not updating it: someone other than root could have changed $real or a folder above it,"
+      echo "so it isn't safe to run with sudo. Ask whoever looks after this machine to update it."
+      exit 1
+    fi || exit 1
   fi
 fi
 

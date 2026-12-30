@@ -74,7 +74,7 @@ Click the magnifier to search, or just start typing. The best match is picked, a
 
 ## Updating herdr
 
-Updates run in a terminal and ask first. If you own that machine's copy of herdr, it runs `herdr update --handoff`, which moves running panes to the new version. If the copy is shared, it uses `sudo` to update it, then hands over your own server; other users on that machine do the same from their row. If herdr came from pacman, it offers a system update instead. It never stops a server. herdr calls handoff experimental.
+Updates run in a terminal and ask first. If you own that machine's copy of herdr, it runs `herdr update --handoff`, which moves running panes to the new version. If the copy is shared, it uses `sudo` to update it, but only when that file and every folder above it belong to root and nobody else can write to them. Then it hands over your own server; other users on that machine do the same from their row. If herdr came from pacman, it offers a system update instead. It never stops a server. herdr calls handoff experimental.
 
 ## What it runs, and when
 

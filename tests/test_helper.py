@@ -1,4 +1,4 @@
-import json, os, shutil, subprocess, tempfile, unittest
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "..", "bin", "shepherdr")
@@ -72,6 +72,59 @@ class Helper(unittest.TestCase):
             self.assertEqual(self.run_helper("add", bad, "x", stdin="\n").returncode, 2, bad)
             self.assertEqual(self.run_helper("update", bad, "default", "1.0", stdin="\n").returncode, 2, bad)
         self.assertEqual(self.run_helper("update", "local", "default", "1;x", stdin="\n").returncode, 2)
+
+
+def update_script():
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("shepherdr", HELPER)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("shepherdr", loader))
+    loader.exec_module(module)
+    return module.UPDATE
+
+
+@unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+class SharedUpdate(unittest.TestCase):
+    """The update of a copy the user can't write to. sudo only records what it was
+    asked to run, and stat answers for a made-up owner and mode."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        for name in ("shared", "other"):
+            os.mkdir(f"{self.dir}/{name}")
+            self.addCleanup(os.chmod, f"{self.dir}/{name}", 0o755)
+        with open(self.dir + "/shared/herdr", "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in --version) echo herdr 0.9.1 ;; *status*) echo "version: 0.9.1" ;; esac\n')
+        os.chmod(self.dir + "/shared/herdr", 0o555)
+
+    def update(self, odd="", facts="", path="shared"):
+        """Everything is root's and 755, but for the path `odd`, which is `facts`."""
+        for name in ("shared", "other"):
+            os.chmod(f"{self.dir}/{name}", 0o555)
+        fakes = f"""
+stat() {{ for last; do :; done; if [ "$last" = "{odd}" ]; then echo "{facts}"; else echo "0 755"; fi; }}
+sudo() {{ echo "SUDO $*"; }}
+pacman() {{ return 1; }}
+"""
+        env = dict(os.environ, PATH=f"{self.dir}/{path}:/usr/bin:/bin")
+        return subprocess.run(["bash", "-c", fakes + update_script(), "shepherdr", "default", "0.9.5"],
+                              env=env, input="y\n", capture_output=True, text=True, timeout=30).stdout
+
+    def test_root_owned_copy_is_updated(self):
+        self.assertIn(f"SUDO {self.dir}/shared/herdr update", self.update())
+
+    def test_anything_someone_else_could_change_is_refused(self):
+        herdr, folder = self.dir + "/shared/herdr", self.dir + "/shared"
+        for odd, facts in ((herdr, "1001 755"), (herdr, "0 775"), (herdr, "0 757"), (folder, "1001 755"),
+                           (folder, "0 2775"), (self.dir, "0 1777"), ("/", "1001 755"), (herdr, "")):
+            out = self.update(odd, facts)
+            self.assertNotIn("SUDO", out, (odd, facts))
+            self.assertIn("Not updating it", out, (odd, facts))
+
+    def test_a_link_is_judged_by_where_it_leads(self):
+        os.symlink(self.dir + "/shared/herdr", self.dir + "/other/herdr")
+        self.assertIn(f"SUDO {self.dir}/shared/herdr update", self.update(path="other"))
+        self.assertNotIn("SUDO", self.update(self.dir + "/shared", "1001 755", path="other"))
 
 
 if __name__ == "__main__":
