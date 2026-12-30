@@ -2,7 +2,7 @@
 
 An [Omarchy](https://omarchy.org/) bar plugin for the machines in your [herdr](https://herdr.dev) sidebar. Pause the ones you don't need today, wake them when you do.
 
-<img src="screenshots/machines.png" width="460" alt="The Machines tab: users grouped under each machine with a switch each, an agent waiting, one machine with a herdr update, and a laptop that's away">
+<img src="preview.png" width="460" alt="The Machines tab: users grouped under each machine with a switch each, an agent waiting, one machine with a herdr update, and a laptop that's away">
 
 ## What it does
 
@@ -33,9 +33,22 @@ An [Omarchy](https://omarchy.org/) bar plugin for the machines in your [herdr](h
 omarchy plugin add https://github.com/aphex/shepherdr.git --enable
 ```
 
-It needs `herdr` 0.9 or later and `python3`. Tailscale is used if it's there; without it, only laptops and some suggestions are missing.
+It needs Omarchy 4.5 or later, plus:
+
+- `herdr` 0.9 or later
+- `python3`
+- `ssh`, with a login to each machine that works without a prompt
+- `tailscale`, optional: without it, only laptops and some suggestions are missing
 
 To open it with a key, bind `omarchy-shell aphex.shepherdr toggle`.
+
+## Remove
+
+```
+omarchy plugin remove aphex.shepherdr
+```
+
+Your machines stay in herdr, paused or not; `herdr machine enable <id>` wakes one. To forget your presets and laptops too, delete `~/.config/shepherdr` and `~/.local/state/shepherdr`.
 
 ## Keys
 

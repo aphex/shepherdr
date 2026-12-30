@@ -42,8 +42,7 @@ Panel {
     if (presets) return Model.buildPresets(service.machines, config).filter(function(item) {
       return !search || Model.matches(search, [item.name || strings.t("preset.everything")])
     })
-    var all = Model.buildItems(service.machines, service.listing, service.probes.local || null, search ? {} : service.folded, service.newest)
-    return search ? Model.searchItems(all, search) : all
+    return Model.searchItems(Model.buildItems(service.machines, service.listing, service.probes.local || null, search ? {} : service.folded, service.newest), search)
   }
   // Rows only redraw when something on them changed, so a refresh doesn't
   // blink the panel or drop a tooltip.
@@ -57,10 +56,7 @@ Panel {
     shownItems = items
     if (cursorKey && !items.some(function(item) { return item.key === cursorKey })) cursorKey = ""
   }
-  readonly property var current: {
-    for (var i = 0; i < shownItems.length; i++) if (shownItems[i].key === cursorKey) return shownItems[i]
-    return null
-  }
+  readonly property var current: shownItems.find(function(item) { return item.key === root.cursorKey }) ?? null
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -291,8 +287,7 @@ Panel {
     else if (text === "s") { if (service.machines.length) beginEdit("preset") }
     else if (text === "r") { service.refresh(); service.probe() }
     else if (presets && /^[0-9]$/.test(text)) {
-      var preset = shownItems.find(function(item) { return item.type === "preset" && item.number === Number(text) })
-      if (preset) { setCursorTo(preset); activate(preset) }
+      pickPreset(Number(text))
     }
     else if (!current) return
     else if (text === "o") only(current)
@@ -300,6 +295,10 @@ Panel {
     else if (text === "u") update(current)
     else if (text === "n") rename(current)
     else if (text === "x") remove(current)
+  }
+  function pickPreset(number) {
+    var preset = shownItems.find(function(item) { return item.type === "preset" && item.number === number })
+    if (preset) { setCursorTo(preset); activate(preset) }
   }
   // Keeps what's armed, so pressing a preset's number twice confirms it.
   function setCursorTo(item) { if (cursorKey !== item.key) setCursor(item.key) }
@@ -330,7 +329,7 @@ Panel {
 
     content: Item {
       id: content
-      property alias flick: flick
+      property alias flick: scroller
       property alias field: field
       anchors.fill: parent
       focus: true
@@ -341,17 +340,17 @@ Panel {
           event.accepted = true
         }
       }
-      implicitHeight: top.height + flick.contentHeight + footer.height + Style.space(20)
+      implicitHeight: heading.height + scroller.contentHeight + footer.height + Style.space(20)
 
       function reveal(index) {
         var item = repeater.itemAt(index)
         if (!item) return
-        if (item.y < flick.contentY) flick.contentY = index === 0 ? 0 : item.y
-        else if (item.y + item.height > flick.contentY + flick.height) flick.contentY = item.y + item.height - flick.height
+        if (item.y < scroller.contentY) scroller.contentY = index === 0 ? 0 : item.y
+        else if (item.y + item.height > scroller.contentY + scroller.height) scroller.contentY = item.y + item.height - scroller.height
       }
 
       Column {
-        id: top
+        id: heading
         width: parent.width
         spacing: Style.space(10)
 
@@ -434,8 +433,8 @@ Panel {
       }
 
       Flickable {
-        id: flick
-        anchors.top: top.bottom
+        id: scroller
+        anchors.top: heading.bottom
         anchors.topMargin: Style.space(10)
         anchors.bottom: footer.top
         anchors.bottomMargin: Style.space(10)
@@ -449,7 +448,7 @@ Panel {
 
         Column {
           id: list
-          width: flick.width
+          width: scroller.width
 
           Repeater {
             id: repeater

@@ -263,6 +263,7 @@ function matches(query, parts) {
 // What a search finds, as one flat list with full names: no headers, whose
 // switch would reach users the search left out, and nothing hidden by a fold.
 function searchItems(items, query) {
+  if (!query) return items
   var title = ""
   return items.filter(function(item) {
     if (item.type === "header") { title = item.title; return false }
