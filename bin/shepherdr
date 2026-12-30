@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Everything Shepherdr runs. herdr owns its list of machines; this only asks
+it to change through its own commands, and never edits its files.
+
+  shepherdr list                       saved machines, local users, Tailscale peers
+  shepherdr probe local|ID...          version and agents, one JSON line each
+  shepherdr set [--on ID...] [--off ID...]
+  shepherdr rename ID LABEL
+  shepherdr remove ID
+  shepherdr add TARGET LABEL           in a terminal
+  shepherdr update local|TARGET SESSION VERSION    in a terminal
+"""
+import getpass
+import json
+import os
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+STATUSES = ("working", "blocked", "done", "idle", "unknown")
+
+
+def clip(value, size=80):
+    return "".join(c for c in str(value or "") if c.isprintable())[:size]
+
+
+def run(command, timeout=10):
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=timeout)
+        return done.returncode, done.stdout, done.stderr
+    except FileNotFoundError:
+        return 127, "", "missing"
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+
+def safe_target(target):
+    """An SSH destination, and never something ssh would read as an option."""
+    return bool(re.fullmatch(r"(ssh://)?[A-Za-z0-9_][A-Za-z0-9_.@:\[\]%-]*", target)) and len(target) <= 200
+
+
+def machines():
+    code, out, _ = run(["herdr", "machine", "list", "--json"])
+    if code == 127:
+        return None, "missing"
+    try:
+        saved = json.loads(out)
+        return [{"id": clip(m["id"], 64), "label": clip(m["label"]), "target": clip(m["target"], 200),
+                 "session": clip(m.get("session") or "default"), "enabled": m["enabled"] is True}
+                for m in saved[:100]], ""
+    except (ValueError, KeyError, TypeError):
+        return None, "failed"
+
+
+def tailscale():
+    """Who Tailscale can see, or null when it isn't there to ask. While this
+    machine is itself off the tailnet everyone looks offline, so that's null too."""
+    code, out, _ = run(["tailscale", "status", "--json"], 5)
+    if code != 0:
+        return None
+    try:
+        status = json.loads(out)
+        if status.get("BackendState") != "Running" or not (status.get("Self") or {}).get("Online"):
+            return None
+        peers = []
+        for peer in list((status.get("Peer") or {}).values())[:300]:
+            dns = clip(peer.get("DNSName"), 200).rstrip(".").lower()
+            peers.append({"name": dns.split(".")[0] or clip(peer.get("HostName")).lower(), "dns": dns,
+                          "ips": [clip(ip, 60) for ip in (peer.get("TailscaleIPs") or [])[:4]],
+                          "os": clip(peer.get("OS"), 20), "online": peer.get("Online") is True})
+        return sorted(peers, key=lambda p: p["name"])
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def local_users():
+    return [u.pw_name for u in pwd.getpwall()
+            if 1000 <= u.pw_uid < 60000 and os.path.basename(u.pw_shell) not in ("nologin", "false", "")][:20]
+
+
+def listing():
+    saved, error = machines()
+    emit({"machines": saved or [], "error": error, "me": getpass.getuser(),
+          "hostname": os.uname().nodename, "users": local_users(), "tailscale": tailscale()})
+
+
+def probe(ident):
+    herdr = ["herdr"] if ident == "local" else ["herdr", "--machine", ident]
+    code, out, err = run(herdr + ["status", "server"], 15)
+    version = re.search(r"^version:\s*([0-9][0-9A-Za-z.+-]{0,30})", out, re.M)
+    if code != 0 or not version:
+        return {"id": ident, "ok": False, "version": "", "agents": {}, "error": clip(err.strip() or out.strip(), 200)}
+    counts = dict.fromkeys(STATUSES, 0)
+    code, out, _ = run(herdr + ["agent", "list"], 15)
+    try:
+        for agent in json.loads(out)["result"]["agents"][:500]:
+            status = agent.get("agent_status")
+            counts[status if status in counts else "unknown"] += 1
+    except (ValueError, KeyError, TypeError, AttributeError):
+        counts = {}
+    return {"id": ident, "ok": True, "version": version[1], "agents": counts, "error": ""}
+
+
+def change(args):
+    failed, mode = [], None
+    for arg in args:
+        if arg in ("--on", "--off"):
+            mode = arg
+        elif mode and run(["herdr", "machine", "enable" if mode == "--on" else "disable", arg])[0] != 0:
+            failed.append(arg)
+    emit({"failed": failed})
+    return 1 if failed else 0
+
+
+# ------------------------------------------------------------ in a terminal
+
+def pause():
+    try:
+        input("\nPress Enter to close. ")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def add(target, label):
+    if not safe_target(target):
+        print("That isn't an SSH target like me@workstation.")
+        return 2
+    print(f"Adding {target} to herdr as {label}\n", flush=True)
+    code = subprocess.call(["herdr", "machine", "add", target, "--label", label])
+    print("\nDone. It's in your sidebar." if code == 0 else "\nNothing was added.")
+    return code
+
+
+# Runs on the machine being updated. $1 is the session, $2 the version wanted.
+# It never stops a server: a server on an old version is handed off to the new
+# binary, which keeps its panes, or else left running as it is.
+UPDATE = r'''
+session=$1 wanted=$2
+bin=$(command -v herdr) || { echo "herdr isn't installed here."; exit 1; }
+real=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
+installed() { "$bin" --version | awk '{print $2; exit}'; }
+serving() { "$bin" --session "$session" status server 2>/dev/null | awk '$1 == "version:" {print $2}'; }
+older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+ask() { printf '%s [y/N] ' "$1"; read -r reply; [ "$reply" = y ] || [ "$reply" = Y ]; }
+
+echo "herdr $(installed) is installed at $bin; the server is running $(serving)."
+if older "$(installed)" "$wanted"; then
+  if command -v pacman >/dev/null && pacman -Qqo "$real" >/dev/null 2>&1; then
+    echo "It came from pacman, so it updates along with the rest of the system."
+    if command -v omarchy >/dev/null; then ask "Run omarchy update now?" && omarchy update
+    else ask "Run sudo pacman -Syu now?" && sudo pacman -Syu; fi
+  else
+    case $real in
+      /nix/*|*/Cellar/*|*/mise/*) echo "It came from a package manager. Update it with that, then come back."; exit 1 ;;
+    esac
+    echo "Running panes and agents are handed to the new version. herdr calls that experimental."
+    ask "Update herdr?" || exit 0
+    if [ -w "$real" ] && [ -w "$(dirname "$real")" ]; then "$bin" update --handoff
+    else echo "Everyone on this machine shares this copy, so it needs sudo."; sudo "$bin" update; fi || exit 1
+  fi
+fi
+
+if [ -n "$(serving)" ] && older "$(serving)" "$(installed)"; then
+  echo
+  echo "The server is still on $(serving)."
+  if ask "Hand its panes over to $(installed)?"; then
+    "$bin" --session "$session" server live-handoff --import-exe "$bin" --expected-version "$(installed)" ||
+      echo "That didn't work, and the old server is still running. 'herdr server stop' restarts it, but ends its panes."
+  fi
+fi
+echo
+echo "Installed: $(installed)   Running: $(serving)"
+'''
+
+
+def update(where, session, wanted):
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", wanted):
+        return 2
+    script = ["-c", UPDATE, "shepherdr", session, wanted]
+    if where == "local":
+        return subprocess.call(["bash"] + script)
+    if not safe_target(where):
+        return 2
+    print(f"{where}\n", flush=True)
+    return subprocess.call(["ssh", "-t", "--", where, shlex.join(["bash", "-l"] + script)])
+
+
+def main(args):
+    command, rest = (args[0] if args else ""), args[1:]
+    if command == "list":
+        listing()
+    elif command == "probe" and rest:
+        with ThreadPoolExecutor(8) as pool:
+            for done in as_completed([pool.submit(probe, ident) for ident in rest]):
+                emit(done.result())
+    elif command == "set":
+        return change(rest)
+    elif command == "rename" and len(rest) == 2:
+        return run(["herdr", "machine", "rename", rest[0], "--label", rest[1]])[0]
+    elif command == "remove" and len(rest) == 1:
+        return run(["herdr", "machine", "remove", rest[0]])[0]
+    elif command in ("add", "update") and len(rest) == (2 if command == "add" else 3):
+        try:
+            code = (add if command == "add" else update)(*rest)
+        except KeyboardInterrupt:
+            code = 130
+        pause()
+        return code
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

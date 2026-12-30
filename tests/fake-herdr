@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""A stand-in for herdr: machines live in $FAKE/machines.json, and what was run is logged."""
+import json, os, sys
+root = os.environ["FAKE"]
+path = root + "/machines.json"
+args = sys.argv[1:]
+with open(root + "/log", "a") as log:
+    log.write(" ".join(args) + "\n")
+machines = json.load(open(path))
+who = "local"
+if args[:1] == ["--machine"]:
+    who, args = args[1], args[2:]
+    if not any(m["id"] == who and m["enabled"] for m in machines):
+        sys.exit("no enabled machine " + who)
+remote = json.load(open(root + "/remote.json")).get(who, {})
+if args[:2] == ["machine", "list"]:
+    print(json.dumps(machines))
+elif args[:1] == ["machine"]:
+    found = [m for m in machines if m["id"] == args[2]]
+    if args[1] == "add":
+        machines.append({"id": "new", "label": args[4], "target": args[2], "session": "default", "enabled": True})
+    elif not found:
+        sys.exit(1)
+    elif args[1] in ("enable", "disable"):
+        found[0]["enabled"] = args[1] == "enable"
+    elif args[1] == "rename":
+        found[0]["label"] = args[4]
+    elif args[1] == "remove":
+        machines.remove(found[0])
+    json.dump(machines, open(path, "w"))
+elif args == ["status", "server"]:
+    if "version" not in remote:
+        sys.exit("ssh: connect timed out")
+    print("status: running\nversion: " + remote["version"])
+elif args == ["agent", "list"]:
+    print(json.dumps({"result": {"agents": [{"agent_status": s} for s in remote.get("agents", [])]}}))
+else:
+    sys.exit(2)
